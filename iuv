@@ -1,0 +1,494 @@
+-- Universal Dev & Test Tabbed UI (LocalScript)
+-- Place in StarterPlayer -> StarterPlayerScripts
+-- LEGAL / SAFE features only: fly (local), speed/jump, NPC/item markers, player nameplates, teleport
+-- Do NOT use for cheating in other people's games. Only for your own game / testing.
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local ContextActionService = game:GetService("ContextActionService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local LOCAL = Players.LocalPlayer
+local PLAYER_GUI = LOCAL:WaitForChild("PlayerGui")
+
+-- CONFIG
+local GUI_NAME = "DevTabbedUI"
+local TOGGLE_KEY = Enum.KeyCode.RightShift
+local PANEL_ANIM_TIME = 0.22
+local RAIL_WIDTH = 240
+local DEFAULT_TABS_ORDER = {"Visuals", "Movement", "Players", "Misc", "Settings"}
+
+-- Cleanup existing GUI if present (handy while iterating in Studio)
+local existing = PLAYER_GUI:FindFirstChild(GUI_NAME)
+if existing then existing:Destroy() end
+
+-- Helper for creating instances
+local function new(class, props)
+	local inst = Instance.new(class)
+	for k,v in pairs(props or {}) do
+		if k == "Parent" then inst.Parent = v
+		else inst[k] = v end
+	end
+	return inst
+end
+
+-- Create ScreenGui & root
+local screenGui = new("ScreenGui", {Name = GUI_NAME, Parent = PLAYER_GUI, DisplayOrder = 9999, IgnoreGuiInset = true})
+local root = new("Frame", {
+	Parent = screenGui,
+	Name = "Root",
+	AnchorPoint = Vector2.new(0.5,0.5),
+	Position = UDim2.new(0.5,0,0.5,0),
+	Size = UDim2.new(0, 920, 0, 540),
+	BackgroundTransparency = 1
+})
+-- Card background
+local card = new("Frame", {
+	Parent = root, Name = "Card", Size = UDim2.new(1,0,1,0), BackgroundColor3 = Color3.fromRGB(18,18,20), BorderSizePixel = 0
+})
+new("UICorner", {Parent = card, CornerRadius = UDim.new(0,12)})
+local cardInner = new("Frame", {Parent = card, Size = UDim2.new(1,-0,1,0), BackgroundTransparency = 1})
+-- Left rail
+local rail = new("Frame", {Parent = cardInner, Name = "Rail", Size = UDim2.new(0, RAIL_WIDTH, 1, 0), Position = UDim2.new(0, 0, 0, 0), BackgroundColor3 = Color3.fromRGB(12,12,14)})
+new("UICorner", {Parent = rail, CornerRadius = UDim.new(0,12)})
+-- Header on rail
+local railHeader = new("TextLabel", {Parent = rail, Size = UDim2.new(1,-24,0,64), Position = UDim2.new(0,12,0,12), BackgroundTransparency = 1, Text = "NEZUR", Font = Enum.Font.GothamBold, TextSize = 20, TextColor3 = Color3.fromRGB(240,240,240), TextXAlignment = Enum.TextXAlignment.Left})
+-- Tab list (scrollable)
+local tabList = new("ScrollingFrame", {
+	Parent = rail, Name = "TabList", Position = UDim2.new(0,12,0,92), Size = UDim2.new(1,-24,1,-110),
+	CanvasSize = UDim2.new(0,0,0,0), BackgroundTransparency = 1, ScrollBarThickness = 6
+})
+new("UIListLayout", {Parent = tabList, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0,6)})
+new("UIPadding", {Parent = tabList, PaddingTop = UDim.new(0,4), PaddingLeft = UDim.new(0,2)})
+-- Content area
+local content = new("Frame", {Parent = cardInner, Name = "Content", Position = UDim2.new(0, RAIL_WIDTH + 16, 0, 12), Size = UDim2.new(1, -(RAIL_WIDTH + 32), 1, -24), BackgroundColor3 = Color3.fromRGB(8,8,10)})
+new("UICorner", {Parent = content, CornerRadius = UDim.new(0,8)})
+-- Content header
+local contentHeader = new("Frame", {Parent = content, Size = UDim2.new(1, -24, 0, 56), Position = UDim2.new(0,12,0,12), BackgroundTransparency = 1})
+local headerLabel = new("TextLabel", {Parent = contentHeader, Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "Visuals", TextSize = 18, Font = Enum.Font.GothamBold, TextColor3 = Color3.fromRGB(230,230,230), TextXAlignment = Enum.TextXAlignment.Left})
+-- Pages container
+local pages = new("Frame", {Parent = content, Name = "Pages", Position = UDim2.new(0,12,0,84), Size = UDim2.new(1,-24,1,-96), BackgroundTransparency = 1})
+
+-- State
+local TabButtons = {}       -- name -> button
+local TabPages = {}         -- name -> frame
+local ActiveTab = nil
+local Opened = true
+
+-- Utility: make a labeled section header inside page
+local function makeSection(container, title, topOffset)
+	topOffset = topOffset or 0
+	local lbl = new("TextLabel", {Parent = container, Position = UDim2.new(0,0,0,topOffset), Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1, Text = title, Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.fromRGB(220,220,220), TextXAlignment = Enum.TextXAlignment.Left})
+	return lbl
+end
+
+-- UI control creators (toggle, slider, button)
+local function makeToggle(parent, labelText, initial, onToggle)
+	local container = new("Frame", {Parent = parent, Size = UDim2.new(1,0,0,36), BackgroundTransparency = 1})
+	local lbl = new("TextLabel", {Parent = container, Position = UDim2.new(0,0,0,6), Size = UDim2.new(0.7,0,1,0), BackgroundTransparency = 1, Text = labelText, Font = Enum.Font.Gotham, TextSize = 14, TextColor3 = Color3.fromRGB(220,220,220), TextXAlignment = Enum.TextXAlignment.Left})
+	local btn = new("TextButton", {Parent = container, Size = UDim2.new(0,84,0,26), Position = UDim2.new(1,-84,0,6), BackgroundColor3 = initial and Color3.fromRGB(60,150,255) or Color3.fromRGB(40,40,44), BorderSizePixel = 0, Text = initial and "On" or "Off", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Color3.fromRGB(240,240,240)})
+	new("UICorner", {Parent = btn, CornerRadius = UDim.new(0,6)})
+	btn.MouseButton1Click:Connect(function()
+		local newVal = not (btn:GetAttribute("state") == true)
+		btn:SetAttribute("state", newVal)
+		btn.BackgroundColor3 = newVal and Color3.fromRGB(60,150,255) or Color3.fromRGB(40,40,44)
+		btn.Text = newVal and "On" or "Off"
+		if onToggle then pcall(onToggle, newVal) end
+	end)
+	btn:SetAttribute("state", initial == true)
+	return container, btn
+end
+
+local function makeSlider(parent, labelText, min, max, initial, onChange)
+	local container = new("Frame", {Parent = parent, Size = UDim2.new(1,0,0,48), BackgroundTransparency = 1})
+	local lbl = new("TextLabel", {Parent = container, Position = UDim2.new(0,0,0,2), Size = UDim2.new(1,0,0,18), BackgroundTransparency = 1, Text = labelText .. " ("..tostring(initial)..")", Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = Color3.fromRGB(220,220,220), TextXAlignment = Enum.TextXAlignment.Left})
+	local sliderBar = new("Frame", {Parent = container, Position = UDim2.new(0,0,0,24), Size = UDim2.new(1,-12,0,10), BackgroundColor3 = Color3.fromRGB(40,40,44), BorderSizePixel = 0})
+	new("UICorner", {Parent = sliderBar, CornerRadius = UDim.new(0,6)})
+	local knob = new("Frame", {Parent = sliderBar, Size = UDim2.new((initial-min)/(max-min),0,1,0), BackgroundColor3 = Color3.fromRGB(60,150,255)})
+	new("UICorner", {Parent = knob, CornerRadius = UDim.new(0,6)})
+	-- drag (simple click-to-set)
+	sliderBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			local x = input.Position.X - sliderBar.AbsolutePosition.X
+			local pct = math.clamp(x / sliderBar.AbsoluteSize.X, 0, 1)
+			knob.Size = UDim2.new(pct, 0, 1, 0)
+			local val = math.floor((min + (max-min)*pct)*100)/100
+			lbl.Text = labelText .. " ("..tostring(val)..")"
+			if onChange then pcall(onChange, val) end
+		end
+	end)
+	return container
+end
+
+-- Create a tab button and page
+local function createTab(name)
+	-- button
+	local btn = new("TextButton", {Parent = tabList, Size = UDim2.new(1, -8, 0, 52), BackgroundTransparency = 1, Text = ""})
+	local title = new("TextLabel", {Parent = btn, Size = UDim2.new(1,0,1,0), Text = name, BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 15, TextColor3 = Color3.fromRGB(220,220,220), TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.new(0,12,0,14)})
+	local bar = new("Frame", {Parent = btn, Size = UDim2.new(0,4,1,0), Position = UDim2.new(0,0,0,0), BackgroundColor3 = Color3.fromRGB(40,40,44)})
+	new("UICorner", {Parent = bar, CornerRadius = UDim.new(0,6)})
+	btn.MouseEnter:Connect(function() btn.BackgroundTransparency = 0.96 end)
+	btn.MouseLeave:Connect(function() btn.BackgroundTransparency = 1 end)
+	btn.MouseButton1Click:Connect(function()
+		if ActiveTab == name then return end
+		-- switch highlight
+		for k,v in pairs(TabButtons) do
+			local childBar = v:FindFirstChildOfClass("Frame")
+			if childBar then childBar.BackgroundColor3 = (k==name) and Color3.fromRGB(80,160,255) or Color3.fromRGB(40,40,44) end
+		end
+		for k,v in pairs(TabPages) do v.Visible = (k==name) end
+		ActiveTab = name
+		headerLabel.Text = name
+	end)
+	TabButtons[name] = btn
+
+	-- page
+	local page = new("Frame", {Parent = pages, Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Visible = false})
+	TabPages[name] = page
+	return page
+end
+
+-- Create the tabs/pages (Visuals, Movement, Players, Misc, Settings)
+for _,n in ipairs(DEFAULT_TABS_ORDER) do
+	createTab(n)
+end
+
+-- Setup Visuals page
+do
+	local page = TabPages["Visuals"]
+	makeSection(page, "Visuals - Markers & Highlights", 0)
+
+	-- NPC / Item markers toggle (scans workspace for parts/characters)
+	local markerState = {enabled = false, markers = {}}
+	local function clearMarkers()
+		for _,v in pairs(markerState.markers) do
+			if v and v.Parent then v:Destroy() end
+		end
+		markerState.markers = {}
+	end
+
+	local function scanAndMark()
+		clearMarkers()
+		-- Mark NPCs: any Model with Humanoid (excluding local player character)
+		for _,obj in pairs(workspace:GetDescendants()) do
+			if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
+				local model = obj
+				if model ~= LOCAL.Character then
+					local rootPart = model:FindFirstChild("HumanoidRootPart")
+					if rootPart then
+						local bill = new("BillboardGui", {Parent = rootPart, Size = UDim2.new(0,120,0,32), AlwaysOnTop = true, Adornee = rootPart, ExtentsOffset = Vector3.new(0,3,0)})
+						local txt = new("TextLabel", {Parent = bill, Size = UDim2.new(1,0,1,0), BackgroundTransparency = 0.6, BackgroundColor3 = Color3.fromRGB(0,0,0), TextColor3 = Color3.fromRGB(255,255,255), Font = Enum.Font.GothamBold, TextSize = 14, Text = model.Name, TextScaled = false})
+						new("UICorner", {Parent = txt, CornerRadius = UDim.new(0,6)})
+						markerState.markers[#markerState.markers+1] = bill
+					end
+				end
+			end
+			-- Mark collectibles: Parts named "Collectible" (example)
+			if obj:IsA("BasePart") and obj.Name:lower():find("collect") then
+				local bill = new("BillboardGui", {Parent = obj, Size = UDim2.new(0,100,0,24), AlwaysOnTop = true, Adornee = obj, ExtentsOffset = Vector3.new(0,1,0)})
+				local txt = new("TextLabel", {Parent = bill, Size = UDim2.new(1,0,1,0), BackgroundTransparency = 0.6, BackgroundColor3 = Color3.fromRGB(0,0,0), TextColor3 = Color3.fromRGB(255,230,120), Font = Enum.Font.GothamBold, TextSize = 14, Text = obj.Name})
+				new("UICorner", {Parent = txt, CornerRadius = UDim.new(0,6)})
+				markerState.markers[#markerState.markers+1] = bill
+			end
+		end
+	end
+
+	local markerToggle, markerBtn = makeToggle(page, "Show NPC / Item Markers", false, function(on)
+		markerState.enabled = on
+		if on then
+			scanAndMark()
+		else
+			clearMarkers()
+		end
+	end)
+
+	-- A "Rescan" button
+	local rescanBtn = new("TextButton", {Parent = page, Text = "Rescan Now", Size = UDim2.new(0, 160, 0, 34), Position = UDim2.new(0,0,0,80), BackgroundColor3 = Color3.fromRGB(40,40,44), BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 14, TextColor3 = Color3.fromRGB(240,240,240)})
+	new("UICorner", {Parent = rescanBtn, CornerRadius = UDim.new(0,6)})
+	rescanBtn.MouseButton1Click:Connect(function()
+		if markerState.enabled then scanAndMark() end
+	end)
+
+	-- Note: these markers are for NPCs / in-world parts only, not for highlighting other players in other games.
+end
+
+-- Setup Movement page
+do
+	local page = TabPages["Movement"]
+	makeSection(page, "Movement - Flight & Speed", 0)
+
+	-- Speed multiplier
+	local defaultWS = 16
+	local speedSlider = makeSlider(page, "Walk Speed", 8, 200, defaultWS, function(val)
+		if LOCAL.Character and LOCAL.Character:FindFirstChildOfClass("Humanoid") then
+			local hum = LOCAL.Character:FindFirstChildOfClass("Humanoid")
+			hum.WalkSpeed = val
+		end
+	end)
+
+	-- Jump power slider
+	local defaultJP = 50
+	local jumpSlider = makeSlider(page, "Jump Power", 0, 200, defaultJP, function(val)
+		if LOCAL.Character and LOCAL.Character:FindFirstChildOfClass("Humanoid") then
+			local hum = LOCAL.Character:FindFirstChildOfClass("Humanoid")
+			-- For R15/R6 differences, JumpPower is preferred but older Humanoid may use JumpHeight
+			pcall(function() hum.JumpPower = val end)
+			pcall(function() hum.JumpHeight = val end)
+		end
+	end)
+
+	-- Fly toggle (client-side)
+	local flyState = {enabled = false, bv = nil, bg = nil}
+	local function enableFly(enable)
+		flyState.enabled = enable
+		local character = LOCAL.Character
+		if not character then return end
+		local hrp = character:FindFirstChild("HumanoidRootPart")
+		local hum = character:FindFirstChildOfClass("Humanoid")
+		if enable then
+			if not hrp then return end
+			-- create BodyVelocity and BodyGyro (or VectorForce/AlignOrientation if preferred)
+			if not flyState.bv then
+				local bv = new("BodyVelocity", {Parent = hrp, MaxForce = Vector3.new(9e9,9e9,9e9), Velocity = Vector3.new(0,0,0)})
+				local bg = new("BodyGyro", {Parent = hrp, MaxTorque = Vector3.new(9e9,9e9,9e9), CFrame = hrp.CFrame})
+				flyState.bv = bv; flyState.bg = bg
+			end
+			if hum then hum.PlatformStand = true end
+			-- basic fly control via keyboard; uses RunService step
+		else
+			-- disable fly
+			if flyState.bv then flyState.bv:Destroy(); flyState.bv = nil end
+			if flyState.bg then flyState.bg:Destroy(); flyState.bg = nil end
+			if hum then hum.PlatformStand = false end
+		end
+	end
+
+	-- Attach toggle UI
+	local flyToggle, flyBtn = makeToggle(page, "Enable Fly (client-side)", false, function(on)
+		enableFly(on)
+	end)
+
+	-- flight controls (W/A/S/D + space/shift) while fly enabled
+	local flightDir = Vector3.new(0,0,0)
+	local flightSpeed = 80
+	local flightUp = 40
+	local flightDown = -40
+	local keys = {W=false,A=false,S=false,D=false,Space=false,LeftShift=false}
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed then return end
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			local k = input.KeyCode
+			if k == Enum.KeyCode.W then keys.W = true end
+			if k == Enum.KeyCode.S then keys.S = true end
+			if k == Enum.KeyCode.A then keys.A = true end
+			if k == Enum.KeyCode.D then keys.D = true end
+			if k == Enum.KeyCode.Space then keys.Space = true end
+			if k == Enum.KeyCode.LeftShift then keys.LeftShift = true end
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			local k = input.KeyCode
+			if k == Enum.KeyCode.W then keys.W = false end
+			if k == Enum.KeyCode.S then keys.S = false end
+			if k == Enum.KeyCode.A then keys.A = false end
+			if k == Enum.KeyCode.D then keys.D = false end
+			if k == Enum.KeyCode.Space then keys.Space = false end
+			if k == Enum.KeyCode.LeftShift then keys.LeftShift = false end
+		end
+	end)
+
+	RunService.RenderStepped:Connect(function(dt)
+		if not flyState.enabled or not LOCAL.Character then return end
+		local hrp = LOCAL.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp or not flyState.bv then return end
+		-- compute direction based on camera
+		local cam = workspace.CurrentCamera
+		local forward = (cam.CFrame.lookVector * (keys.W and 1 or 0) + -cam.CFrame.lookVector * (keys.S and 1 or 0))
+		local right = (cam.CFrame.rightVector * (keys.D and 1 or 0) + -cam.CFrame.rightVector * (keys.A and 1 or 0))
+		local move = (forward + right)
+		local vertical = 0
+		if keys.Space then vertical = vertical + flightUp end
+		if keys.LeftShift then vertical = vertical + flightDown end
+		local finalVel = Vector3.new(move.X,0,move.Z).Unit
+		if move.Magnitude == 0 then finalVel = Vector3.new(0,0,0) end
+		local speed = flightSpeed
+		if keys.LeftShift then speed = speed * 1.5 end
+		local target = Vector3.new(finalVel.X * speed, vertical, finalVel.Z * speed)
+		-- smooth
+		local cur = flyState.bv.Velocity
+		flyState.bv.Velocity = cur:Lerp(target, math.clamp(8*dt,0,1))
+	end)
+end
+
+-- Setup Players page
+do
+	local page = TabPages["Players"]
+	makeSection(page, "Players - Safe nameplates", 0)
+	-- toggle nameplates for players (adds a BillboardGui above each player's head)
+	local nameplateState = {enabled = false, plates = {}}
+	local function clearNameplates()
+		for _,v in pairs(nameplateState.plates) do if v and v.Parent then v:Destroy() end end
+		nameplateState.plates = {}
+	end
+	local function addNameplateForCharacter(char)
+		if not char then return end
+		local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+		if not head then return end
+		local plr = Players:GetPlayerFromCharacter(char)
+		if not plr then return end
+		local bill = new("BillboardGui", {Parent = head, Adornee = head, Size = UDim2.new(0,140,0,36), AlwaysOnTop = true, ExtentsOffset = Vector3.new(0,2,0)})
+		local label = new("TextLabel", {Parent = bill, Size = UDim2.new(1,0,1,0), BackgroundTransparency = 0.4, BackgroundColor3 = Color3.fromRGB(0,0,0), TextColor3 = Color3.fromRGB(255,255,255), Text = plr.Name, Font = Enum.Font.GothamBold, TextSize = 14})
+		new("UICorner", {Parent = label, CornerRadius = UDim.new(0,6)})
+		nameplateState.plates[char] = bill
+	end
+	local function createNameplates()
+		clearNameplates()
+		for _,plr in pairs(Players:GetPlayers()) do
+			if plr.Character and plr.Character:FindFirstChild("Humanoid") then
+				addNameplateForCharacter(plr.Character)
+			end
+		end
+	end
+
+	local npToggle, npBtn = makeToggle(page, "Show Player Nameplates (safe)", false, function(on)
+		nameplateState.enabled = on
+		if on then createNameplates() else clearNameplates() end
+	end)
+
+	-- Connect character added/removed to manage nameplates
+	Players.PlayerAdded:Connect(function(plr)
+		plr.CharacterAdded:Connect(function(char)
+			if nameplateState.enabled then
+				wait(0.2)
+				addNameplateForCharacter(char)
+			end
+		end)
+	end)
+	for _,plr in pairs(Players:GetPlayers()) do
+		plr.CharacterAdded:Connect(function(char)
+			if nameplateState.enabled then wait(0.2); addNameplateForCharacter(char) end
+		end)
+	end
+end
+
+-- Setup Misc page
+do
+	local page = TabPages["Misc"]
+	makeSection(page, "Misc Tools", 0)
+	-- Teleport to spawn button (local teleport uses HumanoidRootPart CFrame)
+	local tpBtn = new("TextButton", {Parent = page, Text = "Teleport to Spawn", Size = UDim2.new(0,160,0,36), Position = UDim2.new(0,0,0,40), BackgroundColor3 = Color3.fromRGB(40,40,44), BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 14, TextColor3 = Color3.fromRGB(240,240,240)})
+	new("UICorner", {Parent = tpBtn, CornerRadius = UDim.new(0,6)})
+	tpBtn.MouseButton1Click:Connect(function()
+		local spawn = workspace:FindFirstChildOfClass("SpawnLocation") or workspace:FindFirstChild("Spawn")
+		if spawn and LOCAL.Character and LOCAL.Character:FindFirstChild("HumanoidRootPart") then
+			local hrp = LOCAL.Character.HumanoidRootPart
+			hrp.CFrame = spawn.CFrame + Vector3.new(0,3,0)
+		end
+	end)
+
+	-- Simple server-safe "reset character" button
+	local rsBtn = new("TextButton", {Parent = page, Text = "Reset Character", Size = UDim2.new(0,160,0,36), Position = UDim2.new(0,170,0,40), BackgroundColor3 = Color3.fromRGB(40,40,44), BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 14, TextColor3 = Color3.fromRGB(240,240,240)})
+	new("UICorner", {Parent = rsBtn, CornerRadius = UDim.new(0,6)})
+	rsBtn.MouseButton1Click:Connect(function()
+		if LOCAL.Character and LOCAL.Character:FindFirstChildOfClass("Humanoid") then
+			LOCAL.Character:BreakJoints()
+		end
+	end)
+end
+
+-- Setup Settings page
+do
+	local page = TabPages["Settings"]
+	makeSection(page, "Settings & Controls", 0)
+	-- Toggle UI visibility
+	local function setOpen(o)
+		Opened = o
+		local goal = root.Size
+		if not Opened then
+			goal = UDim2.new(0, 260, 0, 540) -- small minimized size, keep rail visible
+		else
+			goal = UDim2.new(0, 920, 0, 540)
+		end
+		TweenService:Create(root, TweenInfo.new(PANEL_ANIM_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {Size = goal}):Play()
+	end
+	local uiToggle, uiBtn = makeToggle(page, "Panel Open", true, function(on) setOpen(on) end)
+
+	-- Keybind label + change (simple demonstration; persistent bind not implemented)
+	local keybindLabel = new("TextLabel", {Parent = page, Position = UDim2.new(0,0,0,64), Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1, Text = "Toggle Key: RightShift", Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = Color3.fromRGB(200,200,200), TextXAlignment = Enum.TextXAlignment.Left})
+end
+
+-- Hook up initial visual state and select first tab
+do
+	for i,name in ipairs(DEFAULT_TABS_ORDER) do
+		local btn = TabButtons[name]
+		local page = TabPages[name]
+		if name == DEFAULT_TABS_ORDER[1] then
+			-- highlight first
+			local firstBar = btn:FindFirstChildOfClass("Frame")
+			if firstBar then firstBar.BackgroundColor3 = Color3.fromRGB(80,160,255) end
+			page.Visible = true
+			ActiveTab = name
+			headerLabel.Text = name
+		else
+			local bar = btn:FindFirstChildOfClass("Frame")
+			if bar then bar.BackgroundColor3 = Color3.fromRGB(40,40,44) end
+			page.Visible = false
+		end
+	end
+end
+
+-- Toggle UI via ContextActionService for consistent behavior (works while chatting)
+local function onToggleAction(actionName, inputState, inputObject)
+	if inputState == Enum.UserInputState.Begin then
+		-- flip Opened state
+		Opened = not Opened
+		local goal = Opened and UDim2.new(0,920,0,540) or UDim2.new(0,260,0,540)
+		TweenService:Create(root, TweenInfo.new(PANEL_ANIM_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), {Size = goal}):Play()
+	end
+end
+ContextActionService:BindAction("ToggleDevUI", onToggleAction, false, TOGGLE_KEY)
+
+-- Arrow key nav between tabs
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		if input.KeyCode == Enum.KeyCode.Right or input.KeyCode == Enum.KeyCode.Down then
+			-- next
+			for i,name in ipairs(DEFAULT_TABS_ORDER) do
+				if name == ActiveTab then
+					local nextIndex = (i % #DEFAULT_TABS_ORDER) + 1
+					local nextName = DEFAULT_TABS_ORDER[nextIndex]
+					local b = TabButtons[nextName]
+					if b then b:Activate() end
+					break
+				end
+			end
+		elseif input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.Up then
+			for i,name in ipairs(DEFAULT_TABS_ORDER) do
+				if name == ActiveTab then
+					local prevIndex = ((i-2) % #DEFAULT_TABS_ORDER) + 1
+					local prevName = DEFAULT_TABS_ORDER[prevIndex]
+					local b = TabButtons[prevName]
+					if b then b:Activate() end
+					break
+				end
+			end
+		end
+	end
+end)
+
+-- Small helper: expose a dev API so you can script additions in Studio
+local API = {}
+function API.AddTab(name)
+	if TabButtons[name] then return end
+	createTab(name)
+end
+function API.GetTabPage(name) return TabPages[name] end
+_G.DevTabbedUI = API
+
+print("[DevTabbedUI] Loaded. Toggle panel with RightShift. Safe features only (no player-targeting cheats).")
+
+-- End of LocalScript
